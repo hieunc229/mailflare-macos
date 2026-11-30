@@ -549,6 +549,7 @@ struct ContentView: View {
 						TitlebarIconButton(
 							icon: .colors,
 							help: store.adaptColors ? "Show Original Colors" : "Adapt Colors to Dark Mode",
+							tint: store.adaptColors ? nil : .blue,
 							isActive: !store.adaptColors
 						) { store.toggleAdaptColors() }
 					}
@@ -571,7 +572,7 @@ struct ContentView: View {
 
 	/// The sparkles button at the far right of the header; it opens and closes the assistant.
 	private var assistantToggle: some View {
-		TitlebarIconButton(icon: .sparkles, help: store.chatOpen ? "Close Assistant" : "Assistant", isActive: store.chatOpen, tooltipTrailing: true) {
+		TitlebarIconButton(icon: .sparkles, help: store.chatOpen ? "Close Assistant" : "Assistant", tint: store.chatOpen ? .blue : nil, isActive: store.chatOpen, tooltipTrailing: true) {
 			withAnimation(.easeInOut(duration: 0.2)) { store.chatOpen.toggle() }
 		}
 		.padding(.trailing, WindowChromeMetrics.cardInset + 8)
@@ -590,7 +591,7 @@ struct ContentView: View {
 			withAnimation(.snappy(duration: 0.2)) { moreOpen = false }
 			action()
 		}
-		return TitlebarIconButton(icon: .more, help: "More", isActive: moreOpen) {
+		return TitlebarIconButton(icon: .more, help: "More", tint: moreOpen ? .blue : nil, isActive: moreOpen) {
 			withAnimation(.snappy(duration: 0.2)) { moreOpen.toggle() }
 		}
 		.overlay(alignment: .topTrailing) {
