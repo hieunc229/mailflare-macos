@@ -317,6 +317,7 @@ private struct GeneralSettings: View {
 	@AppStorage(ReadingSettings.loadRemoteContentKey) private var loadRemote = true
 	@AppStorage(ReadingSettings.showAvatarsKey) private var showAvatars = true
 	@AppStorage(ReadingSettings.offlineDepthKey) private var offlineDepth = 1000
+	@AppStorage(ReadingSettings.pollIntervalKey) private var pollInterval = ReadingSettings.defaultPollInterval
 	@Environment(MailStore.self) private var store
 	@State private var launchAtLogin = LaunchAtLogin.isEnabled
 
@@ -344,6 +345,11 @@ private struct GeneralSettings: View {
 				isOn: $adaptColors)
 		}
 		SettingsGroup(title: "Emails") {
+			SettingsPicker(
+				title: "Check for new mail",
+				options: ReadingSettings.pollIntervalOptions,
+				selection: $pollInterval)
+			SettingsDivider()
 			SettingsToggle(
 				title: "Show avatars in the email list",
 				detail: "A sender's Gravatar, or their initial on a colored circle.",
@@ -370,6 +376,7 @@ private struct GeneralSettings: View {
 		}
 		.onChange(of: appearance) { _, value in (AppAppearance(rawValue: value) ?? .system).apply() }
 		.onChange(of: offlineDepth) { _, value in store.setOfflineDepth(value) }
+		.onChange(of: pollInterval) { _, _ in store.pollIntervalsChanged() }
 	}
 }
 
@@ -404,7 +411,7 @@ private struct NotificationSettingsPage: View {
 	}
 
 	var body: some View {
-		SettingsGroup(title: "Notifications", footer: "Mailflare checks every account for new mail about once a minute while it is open. Each account can be muted on its page under Accounts.") {
+		SettingsGroup(title: "Notifications", footer: "Mailflare checks for new mail while it is open, as often as set under Preferences or on an account's page. Each account can be muted on its page under Accounts.") {
 			SettingsToggle(title: "Allow notifications", detail: allowDetail, isOn: allowSwitch)
 			SettingsDivider()
 			SettingsRow {
@@ -714,6 +721,19 @@ private struct AccountDetail: View {
 					set: { store.notifier.setNotifies($0, accountID: account.id) }))
 			}
 
+			SettingsGroup(title: "New Mail", footer: store.isPushed(account.id) ? "This account's new mail arrives as soon as the server has it, so there is no interval to choose." : "How often this account is checked while Mailflare is open.") {
+				if store.isPushed(account.id) {
+					SettingsRow { Text("Delivered instantly").font(Typography.body) }
+				} else {
+					SettingsPicker(
+						title: "Check for new mail",
+						options: [(appDefaultLabel, 0)] + ReadingSettings.pollIntervalOptions,
+						selection: Binding(
+							get: { store.accountPollIntervals[account.id] ?? 0 },
+							set: { store.setPollInterval($0 == 0 ? nil : $0, accountID: account.id) }))
+				}
+			}
+
 			SettingsGroup(title: "Signature", footer: signatureFooter) {
 				TextEditor(text: $signature)
 					.font(Typography.body)
@@ -741,6 +761,12 @@ private struct AccountDetail: View {
 			if !isDirty { fill() }
 			loaded = true
 		}
+	}
+
+	/// The choice that follows the app's setting, naming what that currently is.
+	private var appDefaultLabel: String {
+		let current = ReadingSettings.pollIntervalOptions.first { $0.value == ReadingSettings.pollInterval }
+		return current.map { "Default (\($0.label.lowercased()))" } ?? "Default"
 	}
 
 	private var signatureFooter: String {

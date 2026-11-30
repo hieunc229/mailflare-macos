@@ -260,6 +260,9 @@ final class MailStore {
 	}
 	var isAllAccounts: Bool { activeViewID == Self.allAccountsID }
 
+	/// Seconds between checks for new mail, for the accounts that override the app's setting.
+	private(set) var accountPollIntervals = UserDefaults.standard.dictionary(forKey: ReadingSettings.accountPollIntervalsKey) as? [String: Int] ?? [:]
+
 	var vips: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "vips") ?? [])
 	var reminders: [String: Date] = {
 		(UserDefaults.standard.dictionary(forKey: "reminders") as? [String: Double])?.mapValues { Date(timeIntervalSince1970: $0) } ?? [:]
@@ -271,7 +274,6 @@ final class MailStore {
 	@ObservationIgnored private var pollActivity: NSObjectProtocol?
 	/// Polls when the app comes to the front, so switching to it shows new mail at once.
 	@ObservationIgnored private var activationObserver: NSObjectProtocol?
-	@ObservationIgnored private var lastPoll = Date.distantPast
 	@ObservationIgnored private var olderTask: Task<Void, Never>?
 	@ObservationIgnored private var pageLimit = 50
 	private let pageSize = 50
@@ -600,6 +602,7 @@ final class MailStore {
 	func signOut(_ target: Account) {
 		if target.id == account?.id { signOut(); return }
 		pushed.remove(target.id)
+		setPollInterval(nil, accountID: target.id)
 		try? core?.signOut(accountId: target.id)
 		profiles.forget(target.id)
 		quickReplies.forget(account: target.id)
@@ -609,7 +612,7 @@ final class MailStore {
 
 	func signOut(notice: String? = nil) {
 		stopPolling()
-		if let id = account?.id { pushed.remove(id); try? core?.signOut(accountId: id); profiles.forget(id); quickReplies.forget(account: id) }
+		if let id = account?.id { pushed.remove(id); setPollInterval(nil, accountID: id); try? core?.signOut(accountId: id); profiles.forget(id); quickReplies.forget(account: id) }
 		account = nil; mailboxes = []; identities = []; messages = []; detail = nil; selectedID = nil
 		compose = nil; minimizedDraft = nil; searchText = ""; settingsPage = nil
 		chat.reset()
@@ -863,6 +866,8 @@ final class MailStore {
 	@ObservationIgnored private var lastPolled: [String: Date] = [:]
 	/// How long a pushed account goes between safety polls.
 	private let pushedPollInterval: TimeInterval = 600
+	/// The least time between two checks of an account that coming to the front can cause.
+	private let activationPollGap: TimeInterval = 10
 
 	/// Asks the core to hold a push connection for every account that can have one.
 	private func startPush() {
@@ -877,28 +882,51 @@ final class MailStore {
 		updatePollActivity()
 		pollTask = Task { [weak self] in
 			while !Task.isCancelled {
-				// Only accounts without push need the minute: the rest are checked a few times an hour.
-				let interval = (self?.pollInterval ?? 60)
+				// Wake as often as the most frequently checked account needs; `shouldPoll` skips the rest.
+				let interval = self?.tickInterval ?? ReadingSettings.defaultPollInterval
 				try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(interval / 6))
+				// A cancelled sleep returns at once, and must not poll.
+				guard !Task.isCancelled else { break }
 				self?.pollAll()
 			}
 		}
-		// Switching to the app checks at once instead of waiting for the next poll. Skipped right
-		// after a poll, so switching back and forth does not start a sync each time.
+		// Switching to the app checks at once instead of waiting for the next poll. `shouldPoll` skips
+		// an account checked moments ago, so switching back and forth does not start a sync each time.
 		if activationObserver == nil {
 			activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
 				Task { @MainActor in
-					guard let self, Date().timeIntervalSince(self.lastPoll) > 10 else { return }
-					self.pollAll()
+					self?.pollAll(activated: true)
 				}
 			}
 		}
 	}
 
-	private var pollInterval: Int { accountList.allSatisfy { pushed.contains($0.id) } ? Int(pushedPollInterval) : 60 }
+	/// Seconds between checks of one account. Push replaces the setting with the slow safety poll.
+	private func pollInterval(_ id: String) -> Int {
+		if pushed.contains(id) { return Int(pushedPollInterval) }
+		return accountPollIntervals[id] ?? ReadingSettings.pollInterval
+	}
 
-	/// Without this a hidden or occluded window is napped and the minute between polls can stretch
-	/// to many, so new mail would be announced late. It is held only while an account needs polling:
+	private var tickInterval: Int { accountList.map { pollInterval($0.id) }.min() ?? ReadingSettings.defaultPollInterval }
+
+	/// Whether an account's mail is pushed to it, so how often it is checked is not a choice.
+	func isPushed(_ accountID: String) -> Bool { pushed.contains(accountID) }
+
+	/// Sets how often one account is checked; nil follows the app's setting.
+	func setPollInterval(_ seconds: Int?, accountID: String) {
+		guard accountPollIntervals[accountID] != seconds else { return }
+		accountPollIntervals[accountID] = seconds
+		UserDefaults.standard.set(accountPollIntervals, forKey: ReadingSettings.accountPollIntervalsKey)
+		pollIntervalsChanged()
+	}
+
+	/// Restarts the wait, so a new interval counts from now and not after the old one ends.
+	func pollIntervalsChanged() {
+		if pollTask != nil { startPolling() }
+	}
+
+	/// Without this a hidden or occluded window is napped and the time between polls can stretch
+	/// far longer, so new mail would be announced late. It is held only while an account needs polling:
 	/// a pushed account is woken by its connection, so the app can nap like any idle one. Idle
 	/// system sleep is still allowed.
 	private func updatePollActivity() {
@@ -920,23 +948,23 @@ final class MailStore {
 		activationObserver = nil
 	}
 
-	/// Whether an account is due a poll: always, unless its mail is pushed to it.
-	private func shouldPoll(_ id: String) -> Bool {
-		guard pushed.contains(id) else { return true }
-		guard Date().timeIntervalSince(lastPolled[id] ?? .distantPast) >= pushedPollInterval - 1 else { return false }
+	/// Whether an account is due a poll: its interval has passed since the last one. Coming to the
+	/// front cuts the wait to a few seconds, except for pushed accounts, which are already current.
+	private func shouldPoll(_ id: String, activated: Bool) -> Bool {
+		let wait = activated && !pushed.contains(id) ? activationPollGap : TimeInterval(pollInterval(id) - 1)
+		guard Date().timeIntervalSince(lastPolled[id] ?? .distantPast) >= wait else { return false }
 		lastPolled[id] = Date()
 		return true
 	}
 
 	/// A quick sync of the account in view and of every other saved account, so mail for any of
 	/// them is noticed. Errors on the others are ignored; they show when that account is opened.
-	private func pollAll() {
-		lastPoll = Date()
+	private func pollAll(activated: Bool = false) {
 		updatePollActivity()
 		let current = account?.id
-		if let current, shouldPoll(current) { sync(quick: true) }
+		if let current, shouldPoll(current, activated: activated) { sync(quick: true) }
 		guard let core else { return }
-		for other in accountList where other.id != current && shouldPoll(other.id) && KeychainCredentialStore().load(accountId: other.id) != nil {
+		for other in accountList where other.id != current && shouldPoll(other.id, activated: activated) && KeychainCredentialStore().load(accountId: other.id) != nil {
 			let id = other.id
 			quietSyncs.insert(id)
 			Task {
