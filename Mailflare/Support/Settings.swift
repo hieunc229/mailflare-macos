@@ -62,6 +62,17 @@ enum ReadingSettings {
 	static let autoCheckUpdatesKey = "autoCheckUpdates"
 	static let showAvatarsKey = "showListAvatars"
 	static let offlineDepthKey = "offlineDepth"
+	static let pollIntervalKey = "pollInterval"
+	static let accountPollIntervalsKey = "accountPollIntervals"
+
+	static let defaultPollInterval = 60
+	/// The choices for how often new mail is checked, in seconds.
+	static let pollIntervalOptions: [(label: String, value: Int)] = [
+		("Every 20 seconds", 20), ("Every minute", 60), ("Every 5 minutes", 300), ("Every 15 minutes", 900),
+	]
+
+	/// Seconds between checks for new mail, for accounts without a setting of their own.
+	static var pollInterval: Int { UserDefaults.standard.object(forKey: pollIntervalKey) as? Int ?? defaultPollInterval }
 
 	/// How many messages of each folder are kept on this Mac for offline reading and search.
 	static var offlineDepth: Int { UserDefaults.standard.object(forKey: offlineDepthKey) as? Int ?? 1000 }
