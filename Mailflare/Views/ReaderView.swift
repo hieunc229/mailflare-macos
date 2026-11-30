@@ -41,6 +41,8 @@ private struct MessageDetail: View {
 	@State private var dropError: String?
 	@State private var isDropTarget = false
 	@AppStorage(ReadingSettings.loadRemoteContentKey) private var loadRemoteContent = true
+	/// The rest of the thread, oldest first.
+	@State private var thread: [MessageSummary] = []
 
 	init(message: MessageSummary) {
 		self.message = message
@@ -86,6 +88,7 @@ private struct MessageDetail: View {
 			dropError = result.error
 		}
 		.task { store.loadSavedSummary(for: message.id) }
+		.task(id: store.mailRevision) { thread = store.conversation(for: message) }
 		.onChange(of: adaptByDefault) { _, _ in store.refreshAdaptColors() }
 	}
 
@@ -93,6 +96,7 @@ private struct MessageDetail: View {
 		ScrollViewReader { scroller in
 		ScrollView {
 			VStack(alignment: .leading, spacing: 0) {
+				conversationRows(earlier: true)
 				VStack(alignment: .leading, spacing: 12) {
 					header
 					if let summary { summaryCard(summary) }
@@ -109,25 +113,10 @@ private struct MessageDetail: View {
 						.frame(height: max(webHeight, 40))
 					if !body.attachments.isEmpty {
 						Divider().overlay(AppTheme.cardStroke)
-						ScrollView(.horizontal) {
-							HStack(spacing: 8) {
-								ForEach(body.attachments) { a in
-									Button { store.save(a) } label: {
-										HStack(spacing: 6) {
-											HIcon(.attachment, size: 14)
-											Text(a.displayName).font(Typography.notice).lineLimit(1)
-											Text(ByteCountFormatter.string(fromByteCount: Int64(a.size), countStyle: .file))
-												.font(Typography.meta).foregroundStyle(.secondary)
-										}
-										.noticeSurface(radius: 10)
-									}
-									.buttonStyle(.light).help("Save \(a.displayName)…")
-								}
-							}
-							.padding(12)
-						}
+						AttachmentStrip(attachments: body.attachments)
 					}
 				}
+				conversationRows(earlier: false)
 				// Replies sent from the reply box slide in at the end, like the rest of the conversation.
 				ForEach(store.sentReplies[message.id] ?? []) { reply in
 					SentReplyView(reply: reply) {
@@ -143,6 +132,25 @@ private struct MessageDetail: View {
 		.onChange(of: store.sentReplies[message.id]?.count ?? 0) { _, _ in
 			DispatchQueue.main.async { withAnimation(.snappy(duration: 0.35)) { scroller.scrollTo("end", anchor: .bottom) } }
 		}
+		}
+	}
+
+	/// The thread's messages before or after the open one, each collapsed to a line.
+	@ViewBuilder
+	private func conversationRows(earlier: Bool) -> some View {
+		// A reply just sent from the reply box is already shown below, so its stored copy is not.
+		let sentSince = store.sentReplies[message.id]?.first.map { $0.date.addingTimeInterval(-120) }
+		let rows = thread.filter { other in
+			guard (other.receivedAt < message.receivedAt) == earlier else { return false }
+			if let sentSince, other.date >= sentSince, store.isSent(other, inConversationOf: message) { return false }
+			return true
+		}
+		ForEach(rows) { other in
+			VStack(spacing: 0) {
+				if !earlier { Divider().overlay(AppTheme.cardStroke) }
+				ConversationRow(listed: message, message: other, allowsRemote: loadRemoteContent && !isJunk)
+				if earlier { Divider().overlay(AppTheme.cardStroke) }
+			}
 		}
 	}
 
@@ -258,6 +266,89 @@ private struct MessageDetail: View {
 	/// "To: Name <address>, …" or "Cc: …", every recipient with its address.
 	private func recipientLine(_ label: String, _ people: [EmailAddress]) -> String {
 		"\(label): " + people.map(\.formatted).joined(separator: ", ")
+	}
+}
+
+/// Another message of the open message's thread: one line that opens to its body.
+private struct ConversationRow: View {
+	@Environment(MailStore.self) private var store
+	@Environment(\.colorScheme) private var colorScheme
+	let listed: MessageSummary
+	let message: MessageSummary
+	let allowsRemote: Bool
+	@State private var isOpen = false
+	/// The core's type: in this file the bare name is the reader's view.
+	@State private var detail: MailflareCore.MessageDetail?
+	@State private var error: String?
+	@State private var height: CGFloat = 0
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			Button { isOpen.toggle() } label: {
+				HStack(alignment: .firstTextBaseline, spacing: 8) {
+					HIcon(.chevronRight, size: 11).foregroundStyle(.secondary).rotationEffect(.degrees(isOpen ? 90 : 0))
+					Text(store.isSent(message, inConversationOf: listed) ? "You" : message.senderDisplay)
+						.font(Typography.bodySemibold).lineLimit(1)
+					Text(isOpen ? "" : message.preview).font(Typography.notice).foregroundStyle(.secondary).lineLimit(1)
+					Spacer(minLength: 8)
+					if message.hasAttachment { HIcon(.attachment, size: 13).foregroundStyle(.secondary) }
+					Text(MailDate.full(message.date)).font(Typography.meta).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+				}
+				.padding(.horizontal, 20).padding(.vertical, 10)
+				.contentShape(Rectangle())
+			}
+			.buttonStyle(.plain)
+			if isOpen {
+				if let detail {
+					if detail.hasRemoteContent && !allowsRemote {
+						Text("Remote content is blocked.").font(Typography.notice).foregroundStyle(.secondary).padding(.horizontal, 20)
+					}
+					MessageWebView(html: detail.html, mode: mode(for: detail.html), allowsRemote: allowsRemote, contentHeight: $height)
+						.frame(height: max(height, 40))
+					if !detail.attachments.isEmpty { AttachmentStrip(attachments: detail.attachments) }
+				} else if let error {
+					Text(error).font(Typography.meta).foregroundStyle(.orange).padding(.horizontal, 20).padding(.bottom, 10)
+				} else {
+					ProgressView().controlSize(.small).padding(.horizontal, 20).padding(.bottom, 10)
+				}
+			}
+		}
+		.task(id: isOpen) {
+			guard isOpen, detail == nil else { return }
+			error = nil
+			do { detail = try await store.conversationBody(message, of: listed) } catch { self.error = describe(error) }
+		}
+	}
+
+	private func mode(for html: String) -> MessageWebView.Mode {
+		guard colorScheme == .dark, !MessageAppearance.supportsDark(html) else { return .asIs }
+		return store.adaptColors ? .adapted : .original
+	}
+}
+
+/// A message's attachments in a row; clicking one saves it.
+private struct AttachmentStrip: View {
+	@Environment(MailStore.self) private var store
+	let attachments: [Attachment]
+
+	var body: some View {
+		ScrollView(.horizontal) {
+			HStack(spacing: 8) {
+				ForEach(attachments) { a in
+					Button { store.save(a) } label: {
+						HStack(spacing: 6) {
+							HIcon(.attachment, size: 14)
+							Text(a.displayName).font(Typography.notice).lineLimit(1)
+							Text(ByteCountFormatter.string(fromByteCount: Int64(a.size), countStyle: .file))
+								.font(Typography.meta).foregroundStyle(.secondary)
+						}
+						.noticeSurface(radius: 10)
+					}
+					.buttonStyle(.light).help("Save \(a.displayName)…")
+				}
+			}
+			.padding(12)
+		}
 	}
 }
 

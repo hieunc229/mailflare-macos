@@ -71,7 +71,7 @@ struct MessageListView: View {
 	/// One point under the body text.
 	private static let menuFont = Font.system(size: Typography.baseSize - 1)
 	private static let menuWidth: CGFloat = 168
-	/// The menu's size before it is measured. Every menu has the same rows, so one measure serves all.
+	/// The menu's size before it is measured. Its height varies with the folders it lists.
 	private static let menuHeight: CGFloat = 200
 	@State private var menuSize: CGSize?
 
@@ -269,6 +269,16 @@ struct MessageListView: View {
 			DropdownRow(label: "Archive", icon: .archive, isEnabled: role != "archive", labelFont: font, verticalPadding: 3.5) { choose { store.archive(ids: ids) } }
 			DropdownRow(label: "Move to Junk", icon: .junk, isEnabled: role != "junk", labelFont: font, verticalPadding: 3.5) { choose { store.junk(ids: ids) } }
 			DropdownRow(label: "Delete", icon: .trash, labelFont: font, verticalPadding: 3.5) { choose { store.trash(ids: ids) } }
+			let folders = role == "drafts" ? [] : store.moveTargets(for: ids)
+			if !folders.isEmpty {
+				DropdownDivider()
+				DropdownLabel(title: "Move to")
+				DropdownScroll(maxHeight: 140) {
+					ForEach(folders, id: \.id) { box in
+						DropdownRow(label: box.name, icon: .folder, labelFont: font, verticalPadding: 3.5) { choose { store.move(ids: ids, to: box) } }
+					}
+				}
+			}
 		}
 	}
 }

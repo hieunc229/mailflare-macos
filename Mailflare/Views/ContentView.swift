@@ -625,6 +625,14 @@ struct ContentView: View {
 					DropdownRow(label: "Archive", icon: .archive, isEnabled: role != "archive") { choose { store.archive(message.id) } }
 					DropdownRow(label: "Spam", icon: .junk, isEnabled: role != "junk") { choose { store.junk(message.id) } }
 					DropdownRow(label: "Trash", icon: .trash, isEnabled: role != "trash") { choose { store.trash(message.id) } }
+					let folders = store.moveTargets(for: [message.id])
+					if !folders.isEmpty {
+						DropdownScroll(maxHeight: 180) {
+							ForEach(folders, id: \.id) { box in
+								DropdownRow(label: box.name, icon: .folder) { choose { store.move(message.id, to: box) } }
+							}
+						}
+					}
 				}
 				.offset(y: TitlebarIconButton.size + 6)
 			}

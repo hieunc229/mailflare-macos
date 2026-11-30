@@ -2076,6 +2076,59 @@ final class MailStore {
 		}
 	}
 
+	func move(ids: [String], to box: Mailbox) {
+		bulk(ids) { account, raw in _ = try core?.moveMessages(accountId: account, messageIds: raw, target: .mailbox(id: box.id)) }
+	}
+
+	/// The custom folders these messages can be moved to: those of the address that holds them, since
+	/// a server refuses a move into another address's folder. Empty when the messages are not all of
+	/// one address. A folder that already holds them all is left out.
+	func moveTargets(for ids: [String]) -> [Mailbox] {
+		var owners = Set<[String]>()
+		var current = Set<String>()
+		for message in messages where ids.contains(message.id) {
+			let account = owner(of: message.id).account
+			guard let parent = mailboxes(of: account).first(where: { $0.id == message.mailboxId })?.parentId else { return [] }
+			owners.insert([account, parent])
+			current.insert(message.mailboxId)
+		}
+		guard owners.count == 1, let found = owners.first else { return [] }
+		return customFolders(of: found[0])
+			.filter { $0.parentId == found[1] && !$0.id.hasPrefix(Self.pendingPrefix) && !(current.count == 1 && current.contains($0.id)) }
+	}
+
+	// MARK: Conversation
+
+	/// The other messages of a message's thread stored on this Mac, oldest first, from the inbox,
+	/// Sent, Archive and custom folders. Drafts, Spam and Trash are left out. Ids are the account's own.
+	func conversation(for message: MessageSummary) -> [MessageSummary] {
+		_ = mailRevision
+		let (account, raw) = owner(of: message.id)
+		guard !message.threadId.isEmpty else { return [] }
+		let custom = mailboxes(of: account).filter { $0.role == nil && $0.parentId != nil && !$0.id.hasPrefix(Self.pendingPrefix) }
+		let folders: [Folder] = ["inbox", "sent", "archive"].map { .role(role: $0) } + custom.map { .mailbox(id: $0.id) }
+		var seen: Set<String> = [raw]
+		var found: [MessageSummary] = []
+		for folder in folders {
+			let list = (try? fetch(account, folder, limit: scanLimit).list) ?? []
+			found += list.filter { $0.threadId == message.threadId && seen.insert($0.id).inserted }
+		}
+		return found.sorted { $0.receivedAt < $1.receivedAt }
+	}
+
+	/// Whether a message of `conversation(for:)` is one the account sent.
+	func isSent(_ message: MessageSummary, inConversationOf listed: MessageSummary) -> Bool {
+		mailboxes(of: owner(of: listed.id).account).first { $0.id == message.mailboxId }?.role == "sent"
+	}
+
+	/// The body of a message of `conversation(for:)`, from this Mac or else the server.
+	func conversationBody(_ message: MessageSummary, of listed: MessageSummary) async throws -> MessageDetail? {
+		guard let core else { return nil }
+		let account = owner(of: listed.id).account
+		if let cached = try? core.cachedMessage(accountId: account, messageId: message.id) { return cached }
+		return try await core.loadMessage(accountId: account, messageId: message.id)
+	}
+
 	func archive(ids: [String]) { moveToRole(ids, "archive") }
 	func junk(ids: [String]) { moveToRole(ids, "junk") }
 	private func moveToRole(_ ids: [String], _ role: String) {
