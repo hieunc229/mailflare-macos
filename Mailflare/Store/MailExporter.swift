@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MailflareCore
 
 /// One address offered under File → Export: an inbox of a Mailflare account, or a whole account.
@@ -47,6 +47,10 @@ struct ExportProgress: Identifiable, Equatable {
 	var done = 0
 	/// Zero while the messages are still being listed.
 	var total = 0
+	/// Which try this is after a failure; zero while all is well.
+	var retry = 0
+	/// Why the export stopped; it can be resumed.
+	var error: String?
 	var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
 }
 
@@ -83,10 +87,19 @@ private actor MboxWriter {
 			out.append(UInt8(ascii: "\n"))
 		}
 		out.append(UInt8(ascii: "\n"))
-		try handle.write(contentsOf: out)
+		let offset = try handle.offset()
+		do {
+			try handle.write(contentsOf: out)
+		} catch {
+			// Take back half a message, so a resumed export can write it again.
+			try? handle.truncate(atOffset: offset)
+			if let id = Self.messageID(of: raw) { seen.remove(id) }
+			throw error
+		}
 		return true
 	}
 
+	/// Safe to call again.
 	func close() throws { try handle.close() }
 
 	private static func messageID(of raw: Data) -> String? {
@@ -98,13 +111,47 @@ private actor MboxWriter {
 	}
 }
 
+/// What an export needs to carry on from where it stopped.
+private final class ExportState {
+	let target: ExportTarget
+	let from: Date?
+	let to: Date?
+	let folder: URL
+	let core: MailCore
+	/// The half-written file, kept until the export finishes, is dropped, or the app quits.
+	let partial: URL
+	let finished: (URL, Int, Int) -> Void
+	/// Nil until every email has been listed.
+	var messages: [MessageSummary]?
+	var writer: MboxWriter?
+	/// How many of `messages` have been dealt with.
+	var done = 0
+	var exported = 0
+	var skipped = 0
+
+	init(target: ExportTarget, from: Date?, to: Date?, folder: URL, core: MailCore, finished: @escaping (URL, Int, Int) -> Void) {
+		self.target = target
+		self.from = from
+		self.to = to
+		self.folder = folder
+		self.core = core
+		self.finished = finished
+		partial = folder.appendingPathComponent(".mailflare-export-\(UUID().uuidString).partial")
+	}
+}
+
 /// Exports inboxes side by side: reads its older mail from the server, then downloads every message
 /// as received and adds it to the file.
 @Observable
 final class MailExporter {
-	/// The running exports, oldest first.
+	/// The running and stopped exports, oldest first.
 	private(set) var jobs: [ExportProgress] = []
+	@ObservationIgnored private var states: [String: ExportState] = [:]
 	@ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+
+	/// Emails asked for in one request.
+	private static let batchSize = 20
+	private static let maxRetries = 5
 
 	static let folderKey = "exportFolder"
 
@@ -116,47 +163,89 @@ final class MailExporter {
 		return FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
 	}
 
-	/// Emails asked for in one request.
-	private static let batchSize = 20
+	init() {
+		// Nothing can be resumed after quitting, so no half-written file is left behind.
+		NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+			MainActor.assumeIsolated {
+				for state in self?.states.values.map({ $0 }) ?? [] { try? FileManager.default.removeItem(at: state.partial) }
+			}
+		}
+	}
 
-	func cancel(_ id: String) { tasks[id]?.cancel() }
+	/// Stops a running export, or drops a stopped one; either way its file goes.
+	func cancel(_ id: String) {
+		if let task = tasks[id] { task.cancel() } else { discard(id) }
+	}
+
+	func resume(_ id: String) {
+		guard tasks[id] == nil, states[id] != nil else { return }
+		update(id) { $0.error = nil; $0.retry = 0 }
+		run(id)
+	}
+
+	/// `finished` gets the file and the counts of exported and skipped emails.
+	func start(_ target: ExportTarget, from: Date?, to: Date?, folder: URL, core: MailCore,
+			   finished: @escaping (URL, Int, Int) -> Void) {
+		UserDefaults.standard.set(folder.path, forKey: Self.folderKey)
+		let job = ExportProgress(email: target.email)
+		jobs.append(job)
+		states[job.id] = ExportState(target: target, from: from, to: to, folder: folder, core: core, finished: finished)
+		run(job.id)
+	}
+
+	private func run(_ id: String) {
+		guard let state = states[id] else { return }
+		tasks[id] = Task {
+			defer { tasks[id] = nil }
+			do {
+				try await export(state, job: id)
+				try Task.checkCancellation()
+				let file = Self.freeName(for: state.target.email, in: state.folder)
+				try FileManager.default.moveItem(at: state.partial, to: file)
+				discard(id)
+				state.finished(file, state.exported, state.skipped)
+			} catch {
+				if Task.isCancelled { discard(id) } else { update(id) { $0.error = describe(error); $0.retry = 0 } }
+			}
+		}
+	}
+
+	private func discard(_ id: String) {
+		if let state = states.removeValue(forKey: id) { try? FileManager.default.removeItem(at: state.partial) }
+		jobs.removeAll { $0.id == id }
+	}
 
 	private func update(_ id: String, _ change: (inout ExportProgress) -> Void) {
 		if let index = jobs.firstIndex(where: { $0.id == id }) { change(&jobs[index]) }
 	}
 
-	/// `finished` gets the file and counts, or the error; it is not called when the user cancels.
-	func start(_ target: ExportTarget, from: Date?, to: Date?, folder: URL, core: MailCore,
-			   finished: @escaping (Result<(file: URL, exported: Int, skipped: Int), Error>) -> Void) {
-		UserDefaults.standard.set(folder.path, forKey: Self.folderKey)
-		let job = ExportProgress(email: target.email)
-		jobs.append(job)
-		tasks[job.id] = Task {
-			let partial = folder.appendingPathComponent(".mailflare-export-\(UUID().uuidString).partial")
-			defer {
-				try? FileManager.default.removeItem(at: partial)
-				jobs.removeAll { $0.id == job.id }
-				tasks[job.id] = nil
-			}
+	/// Runs a server request, trying again after 2, 4, 8, 16 and 32 seconds when it fails.
+	private func retrying<T>(_ job: String, _ request: () async throws -> T) async throws -> T {
+		var attempt = 0
+		while true {
+			try Task.checkCancellation()
 			do {
-				let counts = try await export(target, job: job.id, from: from, to: to, into: partial, core: core)
-				try Task.checkCancellation()
-				let file = Self.freeName(for: target.email, in: folder)
-				try FileManager.default.moveItem(at: partial, to: file)
-				finished(.success((file, counts.exported, counts.skipped)))
-			} catch {
-				if !Task.isCancelled { finished(.failure(error)) }
+				let result = try await request()
+				update(job) { $0.retry = 0 }
+				return result
+			} catch let error as CoreError {
+				// Trying again cannot fix a rejected sign-in.
+				if case .Auth = error { throw error }
+				guard attempt < Self.maxRetries else { throw error }
+				attempt += 1
+				update(job) { $0.retry = attempt }
+				try await Task.sleep(for: .seconds(1 << attempt))
 			}
 		}
 	}
 
-	private func export(_ target: ExportTarget, job: String, from: Date?, to: Date?, into url: URL,
-						core: MailCore) async throws -> (exported: Int, skipped: Int) {
-		let account = target.accountID
+	private func list(_ state: ExportState, job: String) async throws -> [MessageSummary] {
+		let account = state.target.accountID, core = state.core
+		let from = state.from, to = state.to
 		var messages: [MessageSummary] = []
-		for box in try Self.folders(of: target, core: core) {
+		for box in try Self.folders(of: state.target, core: core) {
 			let folder = Folder.mailbox(id: box.id)
-			try await loadOlder(folder, account: account, since: from, core: core)
+			try await loadOlder(folder, job: job, account: account, since: from, core: core)
 			var offset: UInt32 = 0
 			while true {
 				try Task.checkCancellation()
@@ -168,51 +257,63 @@ final class MailExporter {
 			}
 		}
 		var listed: Set<String> = []
-		messages = messages.filter { listed.insert($0.id).inserted }.sorted { $0.receivedAt < $1.receivedAt }
+		return messages.filter { listed.insert($0.id).inserted }.sorted { $0.receivedAt < $1.receivedAt }
+	}
+
+	/// Writes what is left of the export into its file.
+	private func export(_ state: ExportState, job: String) async throws {
+		let messages: [MessageSummary]
+		if let listed = state.messages {
+			messages = listed
+		} else {
+			messages = try await list(state, job: job)
+			state.messages = messages
+		}
 		update(job) { $0.total = messages.count }
 
-		let writer = try MboxWriter(url: url)
-		var exported = 0, skipped = 0
+		let writer = try state.writer ?? MboxWriter(url: state.partial)
+		state.writer = writer
 		let downloads = FileManager.default.temporaryDirectory.appendingPathComponent("mailflare-export-\(UUID().uuidString)", isDirectory: true)
 		defer { try? FileManager.default.removeItem(at: downloads) }
-		for first in stride(from: 0, to: messages.count, by: Self.batchSize) {
-			try Task.checkCancellation()
-			let batch = messages[first ..< min(first + Self.batchSize, messages.count)]
+		while state.done < messages.count {
+			let batch = messages[state.done ..< min(state.done + Self.batchSize, messages.count)]
 			let ids = batch.map(\.id)
-			let paths: [String?]
-			do {
-				paths = try await core.downloadRawMessages(accountId: account, messageIds: ids, directory: downloads.path)
-			} catch {
-				// Once more, for a connection that dropped; a second failure ends the export.
-				try await Task.sleep(for: .seconds(2))
-				paths = try await core.downloadRawMessages(accountId: account, messageIds: ids, directory: downloads.path)
+			let paths = try await retrying(job) {
+				try await state.core.downloadRawMessages(accountId: state.target.accountID, messageIds: ids, directory: downloads.path)
 			}
+			try Task.checkCancellation()
 			for (message, path) in zip(batch, paths) {
 				// A message deleted on the server since it was listed is skipped.
 				if let path {
 					let file = URL(fileURLWithPath: path)
-					if try await writer.append(file: file, sender: message.fromEmail, date: message.date) { exported += 1 }
+					if try await writer.append(file: file, sender: message.fromEmail, date: message.date) { state.exported += 1 }
 					try? FileManager.default.removeItem(at: file)
 				} else {
-					skipped += 1
+					state.skipped += 1
 				}
-				update(job) { $0.done += 1 }
+				state.done += 1
+				update(job) { $0.done = state.done }
 			}
 		}
+		if state.exported == 0 && state.skipped > 0 {
+			// Resuming asks for all of them again.
+			state.done = 0
+			state.skipped = 0
+			update(job) { $0.done = 0 }
+			throw CoreError.Network(message: "No email could be downloaded.")
+		}
 		try await writer.close()
-		if exported == 0 && skipped > 0 { throw CoreError.Network(message: "No email could be downloaded.") }
-		return (exported, skipped)
 	}
 
 	/// The store only holds the newest mail of each folder, so page back until the range is covered.
-	private func loadOlder(_ folder: Folder, account: String, since: Date?, core: MailCore) async throws {
+	private func loadOlder(_ folder: Folder, job: String, account: String, since: Date?, core: MailCore) async throws {
 		while true {
 			try Task.checkCancellation()
 			let count = try core.messageCount(accountId: account, folder: folder)
 			if let since, count > 0,
 			   let oldest = try core.messages(accountId: account, folder: folder, offset: count - 1, limit: 1).first,
 			   oldest.date < since { return }
-			let fetched = try await core.fetchOlder(accountId: account, folder: folder)
+			let fetched = try await retrying(job) { try await core.fetchOlder(accountId: account, folder: folder) }
 			// Stop at the end, or when a page only repeats what is stored.
 			let after = try core.messageCount(accountId: account, folder: folder)
 			if fetched == 0 || after <= count { return }

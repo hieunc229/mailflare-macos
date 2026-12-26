@@ -2536,15 +2536,10 @@ final class MailStore {
 	func export(_ target: ExportTarget, range: ExportRange, start: Date, end: Date, folder: URL) {
 		guard let core = mailCore else { return }
 		let bounds = range.bounds(start: start, end: end)
-		exporter.start(target, from: bounds.from, to: bounds.to, folder: folder, core: core) { [weak self] result in
-			switch result {
-			case let .success(done):
-				let count = "\(done.exported) email\(done.exported == 1 ? "" : "s")"
-				let skipped = done.skipped > 0 ? ", \(done.skipped) skipped" : ""
-				self?.showToast("Exported \(count)\(skipped)", detail: done.file.lastPathComponent, icon: .check, duration: 6)
-			case let .failure(error):
-				self?.banner = "Couldn't export \(target.email): \(describe(error))"
-			}
+		exporter.start(target, from: bounds.from, to: bounds.to, folder: folder, core: core) { [weak self] file, exported, skipped in
+			let count = "\(exported) email\(exported == 1 ? "" : "s")"
+			let note = skipped > 0 ? ", \(skipped) skipped" : ""
+			self?.showToast("Exported \(count)\(note)", detail: file.lastPathComponent, icon: .check, duration: 6)
 		}
 	}
 

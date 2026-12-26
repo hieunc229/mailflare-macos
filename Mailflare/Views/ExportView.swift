@@ -71,9 +71,10 @@ struct ExportView: View {
 	}
 }
 
-/// The card shown while exports run: one row each, with how far it is and a button to stop it.
+/// The card shown for exports: one row each, with how far it is, and buttons to stop or resume it.
 struct ExportBanner: View {
 	var jobs: [ExportProgress]
+	var resume: (String) -> Void
 	var cancel: (String) -> Void
 
 	var body: some View {
@@ -81,11 +82,14 @@ struct ExportBanner: View {
 			ForEach(jobs) { job in
 				HStack(spacing: 10) {
 					VStack(alignment: .leading, spacing: 4) {
-						Text("Exporting \(job.email)").font(Typography.bodySemibold).lineLimit(1).truncationMode(.middle)
+						Text("\(job.error == nil ? "Exporting" : "Stopped:") \(job.email)").font(Typography.bodySemibold).lineLimit(1).truncationMode(.middle)
 						// Always a filling bar, never the sliding one, also while the emails are listed.
 						ProgressView(value: job.fraction)
-						Text(job.total > 0 ? "\(job.done) of \(job.total) (\(job.fraction.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .down))))" : "Finding emails…")
-							.font(Typography.meta).monospacedDigit().foregroundStyle(.secondary)
+						Text(status(job)).font(Typography.meta).monospacedDigit().foregroundStyle(.secondary)
+						if let error = job.error {
+							Text(error).font(Typography.meta).foregroundStyle(.red).lineLimit(2).help(error)
+							Button("Resume") { resume(job.id) }.buttonStyle(.pill)
+						}
 					}
 					TitlebarIconButton(icon: .cancel, help: "Cancel export") { cancel(job.id) }
 				}
@@ -97,5 +101,12 @@ struct ExportBanner: View {
 		.background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 		.overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.cardStroke, lineWidth: 1))
 		.shadow(color: AppTheme.composerShadow, radius: 12, y: 4)
+	}
+
+	private func status(_ job: ExportProgress) -> String {
+		if job.retry > 0 { return "Connection problem, retry \(job.retry) of 5…" }
+		if job.total == 0 { return job.error == nil ? "Finding emails…" : "Stopped while finding emails" }
+		let percent = job.fraction.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .down))
+		return "\(job.done) of \(job.total) (\(percent))"
 	}
 }

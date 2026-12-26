@@ -182,7 +182,7 @@ struct ContentView: View {
 		.overlay(alignment: .topTrailing) {
 			VStack(alignment: .trailing, spacing: 8) {
 				if !store.exporter.jobs.isEmpty {
-					ExportBanner(jobs: store.exporter.jobs) { store.exporter.cancel($0) }
+					ExportBanner(jobs: store.exporter.jobs, resume: { store.exporter.resume($0) }, cancel: { store.exporter.cancel($0) })
 						.transition(.move(edge: .trailing).combined(with: .opacity))
 				}
 				if let toast = store.toast {
