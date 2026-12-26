@@ -123,6 +123,7 @@ final class MailStore {
 	/// The folder popup in view: a new folder, or a rename or delete of one.
 	var folderRequest: FolderRequest?
 	@ObservationIgnored private var folderSupportCache: [String: FolderSupport] = [:]
+	@ObservationIgnored private var mailSupportCache: [String: MailSupport] = [:]
 	var activeView: InboxView? {
 		guard let id = activeViewID else { return nil }
 		return id == Self.allAccountsID ? allAccountsView : inboxViews.first { $0.id == id }
@@ -161,7 +162,8 @@ final class MailStore {
 			}
 		}
 		if let view = activeView {
-			return view.accountIDs.compactMap { id in accountList.first { $0.id == id } }.flatMap { account -> [SidebarGroup] in
+			// An account that only sends has no folders to list.
+			return view.accountIDs.filter { canReceive(accountID: $0) }.compactMap { id in accountList.first { $0.id == id } }.flatMap { account -> [SidebarGroup] in
 				let members = view.members.filter { $0.accountID == account.id }
 				return groups(of: account, wanted: members.contains { $0.inboxID == nil } ? nil : Set(members.compactMap(\.inboxID)))
 			}
@@ -373,7 +375,8 @@ final class MailStore {
 		}
 	}
 
-	/// IMAP accounts: the core checks the login on the incoming and outgoing servers, then stores it.
+	/// IMAP accounts: the core checks the login on the servers the account uses (incoming, outgoing or
+	/// both), then stores it.
 	func signInIMAP(email: String, password: String, config: MailServerConfig) async throws {
 		guard let core else { throw CoreError.Storage(message: "The mail database is not available.") }
 		activate(try await core.signInImap(email: email.trimmingCharacters(in: .whitespaces), password: password, config: config))
@@ -424,6 +427,39 @@ final class MailStore {
 	}
 
 	func canCreateFolders(accountID: String) -> Bool { folderSupport(accountID: accountID)?.canCreate ?? false }
+
+	// MARK: Receive-only and send-only accounts
+
+	/// Which directions an account's mail goes; both when the core can't say.
+	private func mailSupport(_ accountID: String) -> MailSupport {
+		if let cached = mailSupportCache[accountID] { return cached }
+		guard let found = try? core?.mailSupport(accountId: accountID) else { return MailSupport(receives: true, sends: true) }
+		mailSupportCache[accountID] = found
+		return found
+	}
+
+	func canReceive(accountID: String) -> Bool { mailSupport(accountID).receives }
+	func canSend(accountID: String) -> Bool { mailSupport(accountID).sends }
+	/// Whether a listed message can be answered or forwarded from the account it is in.
+	func canSend(from message: MessageSummary) -> Bool { canSend(accountID: owner(of: message.id).account) }
+	func canSend(_ draft: ComposeDraft) -> Bool { canSend(accountID: draft.accountID ?? accountID) }
+	/// Drafts are kept on the incoming server, so an account that only sends has nowhere to save them.
+	func canSaveDraft(_ draft: ComposeDraft) -> Bool { canReceive(accountID: draft.accountID ?? accountID) }
+
+	/// The account a new message is written from: the one in view, or in a view of several the first
+	/// that can send when that one only receives. Nil when none can.
+	private var composeAccountID: String? {
+		if canSend(accountID: accountID) { return accountID }
+		return activeView?.accountIDs.first { id in accountList.contains { $0.id == id } && canSend(accountID: id) }
+	}
+
+	var canCompose: Bool { minimizedDraft != nil || composeAccountID != nil }
+
+	/// Whether everything in view is an account that only sends, so its lists stay empty.
+	var showsSendOnly: Bool {
+		let ids = loadView?.accountIDs ?? [accountID]
+		return !ids.isEmpty && !ids.contains { canReceive(accountID: $0) }
+	}
 
 	// Folder changes show in the sidebar at once and go to the server in the background (the core
 	// waits for the server and a sync before it returns). Until then they are laid over the stored
@@ -552,6 +588,9 @@ final class MailStore {
 
 	private func activate(_ account: Account) {
 		self.account = account
+		// Signing in again may have switched a server on or off.
+		mailSupportCache = [:]
+		folderSupportCache = [:]
 		accountList = (try? core?.accounts()) ?? [account]
 		showAddAccount = false
 		activeViewID = nil
@@ -933,7 +972,7 @@ final class MailStore {
 	/// a pushed account is woken by its connection, so the app can nap like any idle one. Idle
 	/// system sleep is still allowed.
 	private func updatePollActivity() {
-		let needed = accountList.contains { !pushed.contains($0.id) }
+		let needed = accountList.contains { !pushed.contains($0.id) && canReceive(accountID: $0.id) }
 		if needed, pollActivity == nil {
 			pollActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Checking for new mail")
 		} else if !needed, let activity = pollActivity {
@@ -2310,9 +2349,15 @@ final class MailStore {
 			compose = draft
 			return
 		}
+		guard let from = composeAccountID else { return }
 		var d = ComposeDraft()
-		d.identityID = (scopeID.flatMap { scope in identities.first { $0.id.hasPrefix(scope + "~") } } ?? identities.first)?.id
-		d.body = profiles.signatureHTML(accountID)
+		if from == accountID {
+			d.identityID = (scopeID.flatMap { scope in identities.first { $0.id.hasPrefix(scope + "~") } } ?? identities.first)?.id
+		} else {
+			d.accountID = from
+			d.identityID = identities(forAccount: from).first?.id
+		}
+		d.body = profiles.signatureHTML(from)
 		compose = d
 	}
 
@@ -2333,8 +2378,16 @@ final class MailStore {
 		return d
 	}
 
-	func reply(to id: String, all: Bool) { template(id, title: all ? "Reply All" : "Reply") { try await $0.composeTemplate(accountId: $1, messageId: $2, kind: all ? .replyAll : .reply) } }
-	func forward(_ id: String) { template(id, title: "Forward") { try await $0.composeTemplate(accountId: $1, messageId: $2, kind: .forward) } }
+	func reply(to id: String, all: Bool) {
+		guard canSend(accountID: owner(of: id).account) else { return }
+		template(id, title: all ? "Reply All" : "Reply") { try await $0.composeTemplate(accountId: $1, messageId: $2, kind: all ? .replyAll : .reply) }
+	}
+
+	func forward(_ id: String) {
+		guard canSend(accountID: owner(of: id).account) else { return }
+		template(id, title: "Forward") { try await $0.composeTemplate(accountId: $1, messageId: $2, kind: .forward) }
+	}
+
 	/// Opens a draft the assistant wrote as it was then, not as the saved draft is now.
 	func openChatDraft(_ saved: ChatDraft) {
 		var d = ComposeDraft()
@@ -2520,9 +2573,9 @@ final class MailStore {
 
 	// MARK: Export
 
-	/// Every address of every signed-in account.
+	/// Every address of every signed-in account that receives mail.
 	var exportTargets: [ExportTarget] {
-		accountList.flatMap { account -> [ExportTarget] in
+		accountList.filter { canReceive(accountID: $0.id) }.flatMap { account -> [ExportTarget] in
 			let inboxes = inboxAddresses(of: account.id)
 			if inboxes.isEmpty { return [ExportTarget(accountID: account.id, email: account.email)] }
 			return inboxes.map { inbox in

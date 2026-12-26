@@ -441,8 +441,10 @@ struct ContentView: View {
 	private func applicableActions(_ message: MessageSummary, role: String?) -> Set<HeaderAction> {
 		var set: Set<HeaderAction> = [.trash]
 		guard role != "drafts" else { return set }
-		set.formUnion([.reply, .forward])
-		if store.canReplyAll { set.insert(.replyAll) }
+		if store.canSend(from: message) {
+			set.formUnion([.reply, .forward])
+			if store.canReplyAll { set.insert(.replyAll) }
+		}
 		if role != "archive" { set.insert(.archive) }
 		if role != "junk" && role != "sent" { set.insert(.junk) }
 		if store.ai.isConfigured { set.insert(.summarize) }

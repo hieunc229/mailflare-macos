@@ -43,7 +43,7 @@ struct ComposeView: View {
 		_showBcc = State(initialValue: !draft.bcc.isEmpty)
 	}
 
-	private var canSend: Bool { !Addresses.parse(draft.to).isEmpty && !store.identities(for: draft).isEmpty }
+	private var canSend: Bool { store.canSend(draft) && !Addresses.parse(draft.to).isEmpty && !store.identities(for: draft).isEmpty }
 	private static func fittingHeight() -> CGFloat {
 		let window = (NSApp.mainWindow ?? NSApp.keyWindow)?.frame.height ?? 740
 		return min(660, max(460, window - 80))
@@ -213,7 +213,7 @@ struct ComposeView: View {
 				tooltipAbove: true
 			) { if aiReady { togglePrompt() } }
 			Spacer()
-			Button("Save Draft") { run(send: false) }.buttonStyle(.pill)
+			if store.canSaveDraft(draft) { Button("Save Draft") { run(send: false) }.buttonStyle(.pill) }
 			sendButton
 		}
 	}

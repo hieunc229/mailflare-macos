@@ -15,6 +15,9 @@ struct SignInView: View {
 	@State private var customProtocol: MailProtocol = .jmap
 	@State private var incoming = ServerEndpoint(host: "", port: 993, security: .tls)
 	@State private var outgoing = ServerEndpoint(host: "", port: 465, security: .tls)
+	/// Which servers a custom IMAP account uses: one alone makes it receive only or send only.
+	@State private var receives = true
+	@State private var sends = true
 	@State private var username = ""
 	@State private var challenge: (token: String, serverURL: String)?
 	@State private var code = ""
@@ -182,40 +185,55 @@ struct SignInView: View {
 					TextField("https://mail.example.com", text: $server).textFieldStyle(.card).autocorrectionDisabled()
 				}
 			} else {
-				endpointCard("Incoming (IMAP)", endpoint: $incoming, showsUsername: true)
-				endpointCard("Outgoing (SMTP)", endpoint: $outgoing, showsUsername: false)
+				endpointCard("Incoming (IMAP)", endpoint: $incoming, isOn: $receives, isOnlyOne: !sends, hostExample: "imap.example.com", portExample: "993", showsUsername: true)
+				// The login is shared, so it moves here when there is no incoming server to ask it for.
+				endpointCard("Outgoing (SMTP)", endpoint: $outgoing, isOn: $sends, isOnlyOne: !receives, hostExample: "smtp.example.com", portExample: "465", showsUsername: !receives)
 			}
 		}
 	}
 
-	private func endpointCard(_ title: String, endpoint: Binding<ServerEndpoint>, showsUsername: Bool) -> some View {
+	/// A server's settings under its name, with a switch beside the name that leaves the server out.
+	/// The only server left on can't be switched off.
+	private func endpointCard(
+		_ title: String, endpoint: Binding<ServerEndpoint>, isOn: Binding<Bool>, isOnlyOne: Bool,
+		hostExample: String, portExample: String, showsUsername: Bool
+	) -> some View {
 		VStack(alignment: .leading, spacing: 6) {
-			Text(title).font(Typography.meta.weight(.medium)).foregroundStyle(.secondary)
-			VStack(spacing: 0) {
-				settingRow("Server") {
-					TextField("imap.example.com", text: endpoint.host).textFieldStyle(.plain).multilineTextAlignment(.trailing).autocorrectionDisabled()
-				}
-				rowDivider
-				settingRow("Port") {
-					TextField("993", text: portText(endpoint.port)).textFieldStyle(.plain).multilineTextAlignment(.trailing)
-				}
-				rowDivider
-				settingRow("Security") {
-					Picker("Security", selection: endpoint.security) {
-						ForEach(ConnectionSecurity.allCases) { Text($0.rawValue).tag($0) }
-					}
-					.labelsHidden().pickerStyle(.menu).fixedSize()
-				}
-				if showsUsername {
-					rowDivider
-					settingRow("Username") {
-						TextField(provider.username(for: email.isEmpty ? "you@example.com" : email), text: $username)
-							.textFieldStyle(.plain).multilineTextAlignment(.trailing).autocorrectionDisabled()
-					}
-				}
+			HStack(spacing: 8) {
+				Text(title).font(Typography.meta.weight(.medium)).foregroundStyle(.secondary)
+				Spacer(minLength: 0)
+				Toggle(title, isOn: isOn.animation(.snappy(duration: 0.2)))
+					.labelsHidden().toggleStyle(.switch).controlSize(.mini)
+					.disabled(isOnlyOne)
+					.help(isOnlyOne ? "An account needs at least one server" : (isOn.wrappedValue ? "Don't use this server" : "Use this server"))
 			}
-			.background(AppTheme.composerContextFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-			.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.composerStroke, lineWidth: 1))
+			if isOn.wrappedValue {
+				VStack(spacing: 0) {
+					settingRow("Server") {
+						TextField(hostExample, text: endpoint.host).textFieldStyle(.plain).multilineTextAlignment(.trailing).autocorrectionDisabled()
+					}
+					rowDivider
+					settingRow("Port") {
+						TextField(portExample, text: portText(endpoint.port)).textFieldStyle(.plain).multilineTextAlignment(.trailing)
+					}
+					rowDivider
+					settingRow("Security") {
+						Picker("Security", selection: endpoint.security) {
+							ForEach(ConnectionSecurity.allCases) { Text($0.rawValue).tag($0) }
+						}
+						.labelsHidden().pickerStyle(.menu).fixedSize()
+					}
+					if showsUsername {
+						rowDivider
+						settingRow("Username") {
+							TextField(provider.username(for: email.isEmpty ? "you@example.com" : email), text: $username)
+								.textFieldStyle(.plain).multilineTextAlignment(.trailing).autocorrectionDisabled()
+						}
+					}
+				}
+				.background(AppTheme.composerContextFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+				.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.composerStroke, lineWidth: 1))
+			}
 		}
 	}
 
@@ -290,7 +308,7 @@ struct SignInView: View {
 	private var canSubmit: Bool {
 		if challenge != nil { return code.trimmingCharacters(in: .whitespaces).count >= 6 }
 		let blank = { (s: String) in s.trimmingCharacters(in: .whitespaces).isEmpty }
-		let needsHosts = usesIMAP && (blank(incoming.host) || blank(outgoing.host))
+		let needsHosts = usesIMAP && ((receives && blank(incoming.host)) || (sends && blank(outgoing.host)))
 		let needsServer = provider.kind == .custom && customProtocol == .jmap && blank(server)
 		return !needsHosts && !needsServer && !blank(email) && (usesOAuth || !password.isEmpty)
 	}
@@ -298,7 +316,7 @@ struct SignInView: View {
 	private var mailServerConfig: MailServerConfig {
 		let login = username.trimmingCharacters(in: .whitespaces)
 		return MailServerConfig(
-			incoming: incoming.core, outgoing: outgoing.core,
+			incoming: (receives ? incoming : .off).core, outgoing: (sends ? outgoing : .off).core,
 			username: login.isEmpty ? provider.username(for: email.trimmingCharacters(in: .whitespaces)) : login)
 	}
 
@@ -314,6 +332,8 @@ struct SignInView: View {
 		providerPicked = providerPicked || picked
 		error = nil
 		username = ""
+		receives = true
+		sends = true
 		switch new.kind {
 		case let .imap(defaultIncoming, defaultOutgoing):
 			incoming = defaultIncoming

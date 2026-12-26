@@ -614,7 +614,8 @@ private func actionRow(_ icon: AppIcon, _ title: String, action: @escaping () ->
 			.padding(.vertical, 3)
 		}
 		.buttonStyle(.pillProminent)
-		.help(store.minimizedDraft == nil ? "New Message (⌘N)" : "Continue your draft (⌘N)")
+		.disabled(!store.canCompose)
+		.help(!store.canCompose ? "This account only receives mail" : (store.minimizedDraft == nil ? "New Message (⌘N)" : "Continue your draft (⌘N)"))
 		.padding(.top, 6).padding(.bottom, 10)
 	}
 

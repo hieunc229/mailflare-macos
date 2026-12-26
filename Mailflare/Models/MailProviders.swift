@@ -23,6 +23,9 @@ struct ServerEndpoint: Hashable {
 	var port: Int
 	var security: ConnectionSecurity
 
+	/// A server that is switched off: the core takes an empty host as "this account doesn't use it".
+	static let off = ServerEndpoint(host: "", port: 0, security: .tls)
+
 	var core: MailEndpoint {
 		MailEndpoint(host: host.trimmingCharacters(in: .whitespaces), port: UInt16(clamping: port), security: security.transport)
 	}

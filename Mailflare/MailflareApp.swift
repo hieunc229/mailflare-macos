@@ -31,7 +31,7 @@ struct MailflareApp: App {
 			CommandGroup(replacing: .newItem) {
 				Button("New Message") { store.newMessage() }
 					.keyboardShortcut("n")
-					.disabled(store.phase != .ready)
+					.disabled(store.phase != .ready || !store.canCompose)
 				Button("Add Account…") { store.showAddAccount = true }
 					.disabled(store.phase != .ready)
 			}

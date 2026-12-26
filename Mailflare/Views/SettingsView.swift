@@ -715,22 +715,24 @@ private struct AccountDetail: View {
 				}
 			}
 
-			SettingsGroup(title: "Notifications", footer: "Off: no system notification for new mail in this account. Its mail still arrives and counts toward the Dock badge.") {
-				SettingsToggle(title: "Notify about new mail", isOn: Binding(
-					get: { store.notifier.notifies(account.id) },
-					set: { store.notifier.setNotifies($0, accountID: account.id) }))
-			}
+			if store.canReceive(accountID: account.id) {
+				SettingsGroup(title: "Notifications", footer: "Off: no system notification for new mail in this account. Its mail still arrives and counts toward the Dock badge.") {
+					SettingsToggle(title: "Notify about new mail", isOn: Binding(
+						get: { store.notifier.notifies(account.id) },
+						set: { store.notifier.setNotifies($0, accountID: account.id) }))
+				}
 
-			SettingsGroup(title: "New Mail", footer: store.isPushed(account.id) ? "This account's new mail arrives as soon as the server has it, so there is no interval to choose." : "How often this account is checked while Mailflare is open.") {
-				if store.isPushed(account.id) {
-					SettingsRow { Text("Delivered instantly").font(Typography.body) }
-				} else {
-					SettingsPicker(
-						title: "Check for new mail",
-						options: [(appDefaultLabel, 0)] + ReadingSettings.pollIntervalOptions,
-						selection: Binding(
-							get: { store.accountPollIntervals[account.id] ?? 0 },
-							set: { store.setPollInterval($0 == 0 ? nil : $0, accountID: account.id) }))
+				SettingsGroup(title: "New Mail", footer: store.isPushed(account.id) ? "This account's new mail arrives as soon as the server has it, so there is no interval to choose." : "How often this account is checked while Mailflare is open.") {
+					if store.isPushed(account.id) {
+						SettingsRow { Text("Delivered instantly").font(Typography.body) }
+					} else {
+						SettingsPicker(
+							title: "Check for new mail",
+							options: [(appDefaultLabel, 0)] + ReadingSettings.pollIntervalOptions,
+							selection: Binding(
+								get: { store.accountPollIntervals[account.id] ?? 0 },
+								set: { store.setPollInterval($0 == 0 ? nil : $0, accountID: account.id) }))
+					}
 				}
 			}
 

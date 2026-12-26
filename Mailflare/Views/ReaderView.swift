@@ -59,16 +59,18 @@ private struct MessageDetail: View {
 	}
 
 	private var isJunk: Bool { store.role(of: message) == "junk" }
+	/// A draft is edited, not replied to, and an account that only receives can't answer.
+	private var canReply: Bool { store.role(of: message) != "drafts" && store.canSend(from: message) }
 	/// Remote images and styles load when Settings allow it, except in Junk. Where blocked (they can
 	/// track opens), a button loads them for the one message.
 	private var allowsRemote: Bool { (loadRemoteContent && !isJunk) || loadRemoteOnce }
 
 	var body: some View {
-		// The reply box sticks to the bottom and the message scrolls under it; a draft is edited, not
-		// replied to. The fade lets the text go out behind the box instead of being cut off by it.
+		// The reply box sticks to the bottom and the message scrolls under it. The fade lets the text go
+		// out behind the box instead of being cut off by it.
 		content
 			.safeAreaInset(edge: .bottom, spacing: 0) {
-				if store.role(of: message) != "drafts" {
+				if canReply {
 					QuickReplyBox(message: message, attachments: $replyAttachments, error: $dropError)
 						.background {
 							LinearGradient(stops: [
@@ -81,8 +83,8 @@ private struct MessageDetail: View {
 				}
 			}
 		.background(AppTheme.background)
-		.overlay { if isDropTarget && store.role(of: message) != "drafts" { Rectangle().stroke(Color.accentColor, lineWidth: 2).allowsHitTesting(false) } }
-		.attachmentDrop(enabled: store.role(of: message) != "drafts", isTargeted: $isDropTarget) { urls in
+		.overlay { if isDropTarget && canReply { Rectangle().stroke(Color.accentColor, lineWidth: 2).allowsHitTesting(false) } }
+		.attachmentDrop(enabled: canReply, isTargeted: $isDropTarget) { urls in
 			let result = AttachmentFiles.make(from: urls, existing: replyAttachments)
 			replyAttachments += result.attachments
 			dropError = result.error

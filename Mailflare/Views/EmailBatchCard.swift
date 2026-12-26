@@ -35,17 +35,19 @@ struct EmailBatchCard: View {
 
 	private func label(_ identity: Identity) -> String { identity.name.isEmpty ? identity.email : "\(identity.name) <\(identity.email)>" }
 
-	/// Every address the user can send from: each signed-in account's own and its aliases.
+	/// Every address the user can send from: each signed-in account's own and its aliases, leaving out
+	/// accounts that only receive.
 	private var senders: [(accountID: String, identity: Identity)] {
 		let accounts = (try? store.mailCore?.accounts()) ?? []
 		let ids = accounts.isEmpty ? [store.currentAccountID] : accounts.map(\.id)
-		return ids.flatMap { id in store.identities(forAccount: id).map { (id, $0) } }
+		return ids.filter { store.canSend(accountID: $0) }.flatMap { id in store.identities(forAccount: id).map { (id, $0) } }
 	}
 
 	@ViewBuilder
 	private func fromView(_ batch: EmailBatch) -> some View {
 		let options = senders
-		if batch.state == .review, options.count > 1 {
+		// Offered whenever there is another choice than the current one, which may not be able to send.
+		if batch.state == .review, options.contains(where: { $0.accountID != batch.accountID || $0.identity.id != batch.identityID }) {
 			Menu {
 				ForEach(options, id: \.identity.id) { option in
 					Button {

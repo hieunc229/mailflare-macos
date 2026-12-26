@@ -105,7 +105,9 @@ struct MessageListView: View {
 		// Older mail stored by the server fetch, which may not change the rows listed yet.
 		.onChange(of: store.total) { _, _ in loadMoreIfNearEnd() }
 		.overlay {
-			if store.isAwaitingMail {
+			if store.showsSendOnly {
+				EmptyStateView(icon: .send, title: "Send Only", message: "This account has no incoming server, so there is no mail to show.")
+			} else if store.isAwaitingMail {
 				MessageListSkeleton()
 			} else if store.messages.isEmpty, store.loadMoreFailed {
 				VStack(spacing: 10) {
@@ -258,8 +260,9 @@ struct MessageListView: View {
 		}
 		let font = Self.menuFont
 		return DropdownCard(width: Self.menuWidth, anchor: anchor, spacing: 1) {
-			DropdownRow(label: "Reply", icon: .reply, isEnabled: !many, labelFont: font, verticalPadding: 3.5) { choose { store.reply(to: m.id, all: false) } }
-			DropdownRow(label: "Forward", icon: .forward, isEnabled: !many, labelFont: font, verticalPadding: 3.5) { choose { store.forward(m.id) } }
+			let canSend = store.canSend(from: m)
+			DropdownRow(label: "Reply", icon: .reply, isEnabled: !many && canSend, labelFont: font, verticalPadding: 3.5) { choose { store.reply(to: m.id, all: false) } }
+			DropdownRow(label: "Forward", icon: .forward, isEnabled: !many && canSend, labelFont: font, verticalPadding: 3.5) { choose { store.forward(m.id) } }
 			DropdownDivider()
 			let allFlagged = picked.allSatisfy(\.flagged)
 			let allRead = picked.allSatisfy(\.seen)
