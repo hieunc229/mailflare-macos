@@ -50,6 +50,9 @@ final class MailStore {
 	/// A licensed server's branding follows the app across accounts; otherwise the account's own.
 	var displayBrandName: String { license.brandName ?? brandName }
 	let license = LicenseManager()
+	let exporter = MailExporter()
+	/// The inbox whose export popup is open.
+	var exportRequest: ExportTarget?
 	let ai = AISettings()
 	/// Remote MCP servers the assistant can use, with their secrets in the Keychain.
 	let mcp = MCPStore()
@@ -2511,6 +2514,36 @@ final class MailStore {
 				toast = nil
 				banner = "Your reply could not be sent: \(describe(error))"
 				onFailure()
+			}
+		}
+	}
+
+	// MARK: Export
+
+	/// Every address of every signed-in account.
+	var exportTargets: [ExportTarget] {
+		accountList.flatMap { account -> [ExportTarget] in
+			let inboxes = inboxAddresses(of: account.id)
+			if inboxes.isEmpty { return [ExportTarget(accountID: account.id, email: account.email)] }
+			return inboxes.map { inbox in
+				// A sole inbox is the whole account.
+				ExportTarget(accountID: account.id, inboxID: inboxes.count > 1 ? inbox.id : nil,
+							 email: inbox.inboxEmail.contains("@") ? inbox.inboxEmail : account.email)
+			}
+		}
+	}
+
+	func export(_ target: ExportTarget, range: ExportRange, start: Date, end: Date, folder: URL) {
+		guard let core = mailCore else { return }
+		let bounds = range.bounds(start: start, end: end)
+		exporter.start(target, from: bounds.from, to: bounds.to, folder: folder, core: core) { [weak self] result in
+			switch result {
+			case let .success(done):
+				let count = "\(done.exported) email\(done.exported == 1 ? "" : "s")"
+				let skipped = done.skipped > 0 ? ", \(done.skipped) skipped" : ""
+				self?.showToast("Exported \(count)\(skipped)", detail: done.file.lastPathComponent, icon: .check, duration: 6)
+			case let .failure(error):
+				self?.banner = "Couldn't export \(target.email): \(describe(error))"
 			}
 		}
 	}

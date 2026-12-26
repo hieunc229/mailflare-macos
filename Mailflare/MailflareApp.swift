@@ -35,6 +35,14 @@ struct MailflareApp: App {
 				Button("Add Account…") { store.showAddAccount = true }
 					.disabled(store.phase != .ready)
 			}
+			CommandGroup(replacing: .importExport) {
+				Menu("Export") {
+					ForEach(store.exportTargets) { target in
+						Button(target.email) { store.exportRequest = target }
+					}
+				}
+				.disabled(store.phase != .ready)
+			}
 			CommandGroup(replacing: .appSettings) {
 				Button("Settings…") { store.settingsPage = store.settingsPage ?? .general }
 					.keyboardShortcut(",")

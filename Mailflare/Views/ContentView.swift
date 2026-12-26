@@ -164,6 +164,7 @@ struct ContentView: View {
 	.sheet(item: $store.inboxViewEditor) { view in
 		InboxViewEditor(view: view, isNew: !store.inboxViews.contains { $0.id == view.id })
 	}
+		.sheet(item: $store.exportRequest) { target in ExportView(target: target) }
 		.sheet(item: $store.folderRequest) { request in FolderEditor(request: request) }
 		.sheet(item: $store.customTabEditor) { tab in
 			CustomTabEditor(tab: tab, isNew: !store.customTabs.contains { $0.id == tab.id })
@@ -179,15 +180,22 @@ struct ContentView: View {
 			}
 		}
 		.overlay(alignment: .topTrailing) {
-			if let toast = store.toast {
-				ToastView(toast: toast)
-					.padding(.top, WindowChromeMetrics.titlebarHeight + 8)
-					.padding(.trailing, WindowChromeMetrics.cardInset + 12)
-					.transition(.move(edge: .trailing).combined(with: .opacity))
+			VStack(alignment: .trailing, spacing: 8) {
+				if !store.exporter.jobs.isEmpty {
+					ExportBanner(jobs: store.exporter.jobs) { store.exporter.cancel($0) }
+						.transition(.move(edge: .trailing).combined(with: .opacity))
+				}
+				if let toast = store.toast {
+					ToastView(toast: toast)
+						.transition(.move(edge: .trailing).combined(with: .opacity))
+				}
 			}
+			.padding(.top, WindowChromeMetrics.titlebarHeight + 8)
+			.padding(.trailing, WindowChromeMetrics.cardInset + 12)
 		}
 		.animation(.easeInOut(duration: 0.2), value: store.banner)
 		.animation(.easeInOut(duration: 0.2), value: store.toast)
+		.animation(.easeInOut(duration: 0.2), value: store.exporter.jobs.map(\.id))
 	}
 
 	// MARK: Layout
