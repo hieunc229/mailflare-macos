@@ -1010,6 +1010,8 @@ private struct ProviderEditor: View {
 	private func changePreset(_ preset: AIProviderPreset) {
 		let previous = config.preset
 		config.preset = preset
+		// A saved key belongs to the service it was saved for: opening Model would send it to the new one.
+		if !isNew { key = "" }
 		config.models = []
 		typeModel = false
 		error = nil
