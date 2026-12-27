@@ -27,6 +27,8 @@ struct AIClient {
 		var request = URLRequest(url: url)
 		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 		if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+		// TrustedRouter shows usage by app under this name.
+		if url.host == "api.trustedrouter.com" { request.setValue("Mailflare", forHTTPHeaderField: "X-Title") }
 		return request
 	}
 

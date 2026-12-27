@@ -43,7 +43,7 @@ This is the Mac app for [Mailflare](https://github.com/hieunc229/mailflare), the
 
 Add an AI provider in **Settings → AI Providers** to turn them on. The AI never sends mail. Drafts open in the composer, and you press Send.
 
-- **Providers.** OpenAI, Anthropic, OpenRouter, Groq, Ollama on your Mac, or a similar service. Keys are stored in the macOS Keychain.
+- **Providers.** OpenAI, Anthropic, OpenRouter, TrustedRouter, Groq, Ollama on your Mac, or a similar service. Keys are stored in the macOS Keychain.
 - **Models and prompts.** Choose a model for the assistant and another for AI Writer. Each has its own custom prompt, such as your tone or sign-off.
 - **Assistant.** Open it with the sparkles button in the title bar. Ask it to find emails, summarize a thread or write a reply.
 - **AI Writer.** In the composer, click the sparkles button, type what you want and press Enter. You can undo the result.
