@@ -5,7 +5,7 @@ import Security
 /// The services the assistant can talk to. All of them speak the OpenAI chat-completions protocol
 /// (Anthropic through its compatibility endpoint), so one client serves every preset.
 enum AIProviderPreset: String, CaseIterable, Identifiable, Codable {
-	case openai, anthropic, openrouter, groq, deepseek, cloudflare, ollama, custom
+	case openai, anthropic, openrouter, groq, deepseek, cloudflare, aiapi, ollama, custom
 
 	var id: String { rawValue }
 
@@ -17,6 +17,7 @@ enum AIProviderPreset: String, CaseIterable, Identifiable, Codable {
 		case .groq: "Groq"
 		case .deepseek: "DeepSeek"
 		case .cloudflare: "Cloudflare Workers AI"
+		case .aiapi: "AI API (aiapi.network)"
 		case .ollama: "Ollama (local)"
 		case .custom: "Custom (OpenAI-compatible)"
 		}
@@ -31,6 +32,7 @@ enum AIProviderPreset: String, CaseIterable, Identifiable, Codable {
 		case .deepseek: "https://api.deepseek.com/v1"
 		// Needs the account id: see `AIProviderConfig.baseURLString`.
 		case .cloudflare: ""
+		case .aiapi: "https://api.aiapi.network/v1"
 		case .ollama: "http://localhost:11434/v1"
 		case .custom: ""
 		}
@@ -44,6 +46,7 @@ enum AIProviderPreset: String, CaseIterable, Identifiable, Codable {
 		case .groq: "llama-3.3-70b-versatile"
 		case .deepseek: "deepseek-chat"
 		case .cloudflare: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+		case .aiapi: "glm-5.3-flash"
 		case .ollama: "llama3.1"
 		case .custom: ""
 		}
